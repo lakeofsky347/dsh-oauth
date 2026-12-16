@@ -24,6 +24,7 @@ import { createConnectionRuntime } from "./connection-runtime.js";
 import { connectionRef, connectionMetadata, validSecret } from "./connections.js";
 import { createUsageService, usageIds } from "./usage/index.js";
 import { providerDefinitions, getProviderDefinition } from "./catalog.js";
+import { createCapabilities, customRouteRows, readPiAiSection } from "./capabilities/index.js";
 import { discoverLocalSources, fetchAntigravityCliModels, readLocalSource } from "./local-imports.js";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -63,7 +64,13 @@ export async function apply(ctx) {
   const resolveGrant = connectionRuntime.resolve;
   const pulls = createPullStore(ctx.profileContext?.dir);
   const usage = createUsageService({ directory: ctx.profileContext?.dir, contextFor: connectionRuntime.contextFor });
-  runtimes.set(ctx, { sessions, authorizationSessions, resolveGrant, pulls, connectionRuntime, usage, mutations: new Map() });
+  const capabilities = createCapabilities({
+    settings: ctx.settings,
+    credentials: ctx.credentials,
+    connections: connectionRuntime.connections,
+    logger: ctx.logger,
+  });
+  runtimes.set(ctx, { sessions, authorizationSessions, resolveGrant, pulls, connectionRuntime, usage, capabilities, capabilityBackups: new Map(), mutations: new Map() });
   ctx.on('llm/stream', (options, next) => (async function* () {
     if (typeof options.provider === 'string') {
       await mutateProvider(ctx, options.provider, async () => {
@@ -238,17 +245,64 @@ async function handle(ctx, req, res) {
     if (id === undefined) return json(res, 400, { error: "需要 provider id" });
     try {
       if (id === 'google-antigravity' && body.source === 'agy') return json(res, 200, { models: await fetchAntigravityCliModels() });
+      if (isCustomRoute(ctx, id)) return json(res, 200, { models: await customRouteModels(ctx, id) });
       const models = await accountModels(ctx, id);
       return json(res, 200, { models });
     } catch (error) {
       return json(res, 400, { error: error instanceof Error ? error.message : String(error) });
     }
   }
+  if (url.pathname === "/oauth/api/capabilities/plan" && req.method === "POST") {
+    const body = await readJson(req);
+    const id = providerId(body.provider);
+    if (id === undefined) return json(res, 400, { error: "需要 provider id" });
+    try { return json(res, 200, await runtimes.get(ctx).capabilities.plan(id, capabilityOptions(body))); }
+    catch (error) { return json(res, 400, { error: errorMessage(error) }); }
+  }
+  if (url.pathname === "/oauth/api/capabilities/apply" && req.method === "POST") {
+    const body = await readJson(req);
+    const id = providerId(body.provider);
+    if (id === undefined) return json(res, 400, { error: "需要 provider id" });
+    try {
+      const runtime = runtimes.get(ctx);
+      const applied = await runtime.capabilities.apply(id, capabilityOptions(body));
+      if (Array.isArray(applied.before)) runtime.capabilityBackups.set(id, applied.before);
+      return json(res, 200, applied);
+    } catch (error) { return json(res, 400, { error: errorMessage(error) }); }
+  }
+  if (url.pathname === "/oauth/api/capabilities/fill-all" && req.method === "POST") {
+    const body = await readJson(req);
+    try { return json(res, 200, await runtimes.get(ctx).capabilities.fillAll(capabilityOptions(body))); }
+    catch (error) { return json(res, 400, { error: errorMessage(error) }); }
+  }
+  if (url.pathname === "/oauth/api/capabilities/rollback" && req.method === "POST") {
+    const body = await readJson(req);
+    const id = providerId(body.provider);
+    if (id === undefined) return json(res, 400, { error: "需要 provider id" });
+    const runtime = runtimes.get(ctx);
+    const before = runtime.capabilityBackups.get(id);
+    if (!Array.isArray(before)) return json(res, 400, { error: "这个路由没有可回滚的快照" });
+    try {
+      await runtime.capabilities.rollback(id, before);
+      runtime.capabilityBackups.delete(id);
+      return json(res, 200, { ok: true, models: before.length });
+    } catch (error) { return json(res, 400, { error: errorMessage(error) }); }
+  }
   if (url.pathname === "/oauth/api/pull" && req.method === "POST") {
     const body = await readJson(req);
     const id = providerId(body.provider);
     if (id === undefined) return json(res, 400, { error: "需要 provider id" });
     try {
+      if (isCustomRoute(ctx, id)) {
+        const chosen = Array.isArray(body.models) ? body.models.filter((value) => typeof value === "string") : [];
+        if (chosen.length === 0) throw new Error("至少选择一个模型");
+        const runtime = runtimes.get(ctx);
+        const applied = await runtime.capabilities.apply(id, {
+          mode: "fill", addMissing: true, only: chosen, includeThirdParty: true, includeGuesses: true,
+        });
+        if (Array.isArray(applied.before)) runtime.capabilityBackups.set(id, applied.before);
+        return json(res, 200, { models: applied.models, applied: applied.written });
+      }
       const saved = await mutateProvider(ctx, id, () => savePull(ctx, id, body));
       return json(res, 200, saved);
     } catch (error) {
@@ -291,6 +345,47 @@ async function handle(ctx, req, res) {
   const type = TYPES[file.slice(file.lastIndexOf("."))] ?? "application/octet-stream";
   res.writeHead(200, { "content-type": type, "cache-control": "no-store" });
   res.end(req.method === "HEAD" ? undefined : body);
+}
+
+/** The custom route's profile, when the settings document declares one this plugin's catalog does not name. */
+function customProfile(ctx, id) {
+  const profile = readPiAiSection(ctx.settings).providers[id];
+  if (profile === null || typeof profile !== 'object') return undefined;
+  return getProviderDefinition(id, profile) === undefined ? profile : undefined;
+}
+
+function isCustomRoute(ctx, id) {
+  return customProfile(ctx, id) !== undefined;
+}
+
+/** Capability records for a hand-declared route, shaped like the panel's model rows. */
+async function customRouteModels(ctx, id) {
+  const discovered = await runtimes.get(ctx).capabilities.discover(id, { includeThirdParty: true, includeGuesses: true });
+  return discovered.found.map((entry) => ({
+    id: entry.id,
+    name: typeof entry.fields.name === 'string' ? entry.fields.name : entry.id,
+    role: 'chat',
+    ...entry.fields,
+    source: 'endpoint',
+    entitlement: 'unknown',
+  }));
+}
+
+/** Read the caller's capability options without trusting any of them beyond their shape. */
+function capabilityOptions(body = {}) {
+  const list = (value) => Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : undefined;
+  return {
+    mode: body.mode === 'overwrite' ? 'overwrite' : 'fill',
+    includeThirdParty: body.includeThirdParty !== false,
+    includeGuesses: body.includeGuesses !== false,
+    addMissing: body.addMissing === true,
+    only: list(body.only),
+    fields: list(body.fields),
+  };
+}
+
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
 }
 
 async function listProviders(ctx) {
@@ -342,6 +437,9 @@ async function listProviders(ctx) {
   for (const definition of providerDefinitions) {
     if (!rows.some(row => row.id === definition.id)) rows.push({ id: definition.id, name: definition.name, group: definition.group, flow: 'key', loggedIn: false, pending: false, pulledModels: [], cli: '', docs: definition.docs ?? '#' });
   }
+  for (const row of customRouteRows(ctx.settings)) {
+    if (!rows.some((entry) => entry.id === row.id)) rows.push(row);
+  }
   for (const row of rows) {
     const runtime = runtimes.get(ctx);
     const connection = await runtime.connectionRuntime.connections.read(row.id);
@@ -376,6 +474,13 @@ async function listProviders(ctx) {
     row.modelSource = definition?.modelSource;
     row.supportReason = definition?.reason;
     if (row.id === 'google-antigravity') row.cliCatalog = true;
+    if (row.custom === true) {
+      const profile = readPiAiSection(ctx.settings).providers[row.id] ?? {};
+      row.pulledModels = Array.isArray(profile.models) ? profile.models : [];
+      row.pullPermanent = true;
+      row.pullExpiresAt = null;
+      row.custom = true;
+    }
     delete row.tokenPreview;
   }
   return rows;

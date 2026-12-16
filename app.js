@@ -191,6 +191,10 @@ function pullSummary(pulled, provider) {
   return tr(`已保存 ${pulled.length} 个模型：`, `Models saved: ${pulled.length} · `) + pulled.map((model) => escapeHtml(model.name || model.id)).join(locale === "en" ? ", " : "、");
 }
 function providerConnectionHint(provider) {
+  if (provider.custom) return tr(
+    "此路由在「设置 → 模型」中声明。这里可以拉取并补全它的模型参数，改动会写回同一份配置。",
+    "This route was declared on the Models page. Fetch and fill its model parameters here; changes land in the same configuration.",
+  );
   if (provider.sourceStatus) return provider.sourceStatus === "source-reauth-required"
     ? tr("本机授权已到期，请在源 CLI 中续期。", "Local authorization expired. Renew it in the source CLI.")
     : tr("本机授权来源不可用，请重新选择或断开连接。", "Local authorization is unavailable. Select a source again or disconnect.");
@@ -213,6 +217,7 @@ function providerConnectionHint(provider) {
 }
 function shownProviders() { return remote === null ? PROVIDERS : remote; }
 function flowLabel(provider) {
+  if (provider.flow === "custom") return tr("自定义路由", "Custom route");
   if (provider.authMethods?.length === 0) return tr("连接待支持", "Connection unavailable");
   if (provider.authMethods?.includes("key") && !provider.authMethods.includes("oauth")) return tr("密钥连接", "API key");
   if (provider.flow === "device_code") return tr("设备码登录", "Device code");
@@ -333,7 +338,8 @@ function renderList() {
     const detail = loggedIn ? `<span class="meta connection-summary">${escapeHtml(context.join(" · ") || tr("授权已保存", "Authorization saved"))}</span><span class="meta">${pullSummary(pulled, provider)}</span>`
       : `<span class="hint">${providerConnectionHint(provider)}</span>${provider.cli ? `<div class="cli"><code>${escapeHtml(provider.cli)}</code><button class="btn" type="button" data-copy="${id}">${tr("复制", "Copy")}</button></div>` : ""}`;
     const disabled = pendingId || apiMode === "checking" || apiMode === "unavailable";
-    const action = loggedIn
+    const customAction = `<button class="btn solid" type="button" data-pull="${id}" ${apiMode !== "live" || pendingId ? "disabled" : ""}>${tr("拉取模型参数", "Fetch parameters")}</button>`;
+    const action = provider.custom ? customAction : loggedIn
       ? `${provider.pullable === false ? "" : `<button class="btn solid" type="button" data-pull="${id}" ${apiMode !== "live" || pendingId ? "disabled" : ""}>${tr("拉取模型", "Fetch models")}</button>`}${apiMode === "live" ? `<button class="btn" type="button" data-configure="${id}">${tr("连接配置", "Connection settings")}</button>${!usageOpen.has(provider.id) ? `<button class="btn" type="button" data-usage="${id}" ${usageBusy.has(provider.id) ? "disabled" : ""}>${tr("套餐与用量", "Plan & usage")}</button>` : ""}` : ""}<button class="btn" type="button" data-disconnect="${id}" ${disabled ? "disabled" : ""}>${apiMode === "preview" ? tr("移除示例", "Remove example") : tr("断开连接", "Disconnect")}</button>`
       : `${oauth ? `<button class="btn solid" type="button" data-login="${id}" ${disabled || !browserReady ? "disabled" : ""}>${pendingId === provider.id ? tr("登录中", "Signing in") : apiMode === "preview" ? tr("演示登录", "Demo sign-in") : provider.id === "xai" ? tr("浏览器登录", "Browser sign-in") : tr("登录", "Sign in")}</button>` : ""}${provider.keyConnect && apiMode === "live" ? `<button class="btn ${oauth ? "" : "solid"}" type="button" data-connect="${id}" ${disabled ? "disabled" : ""}>${tr("连接密钥", "Connect key")}</button>` : ""}${provider.id === "xai" && apiMode !== "preview" ? `<button class="btn" type="button" data-login="xai" data-login-method="device" ${disabled ? "disabled" : ""}>${tr("设备码备用", "Use device code")}</button>` : ""}${provider.authMethods?.includes("local") && apiMode === "live" ? `<button class="btn" type="button" data-local="${id}">${tr("复用本机授权", "Reuse local authorization")}</button>` : ""}${!oauth && !provider.keyConnect && !provider.authMethods?.includes("local") && !provider.supportReason ? `<span class="hint">${tr("此来源尚未支持连接", "Connection not available for this source")}</span>` : ""}`;
     return `<div class="row" data-provider="${id}"><div class="identity">${shield(loggedIn)}<div><div class="name-line"><span class="name">${escapeHtml(provider.name)}</span>${badges}</div>${detail}${row.error ? `<span class="err">${escapeHtml(row.error)}</span>` : ""}${!browserReady && apiMode === "live" ? `<span class="hint">${tr("当前服务尚未加载浏览器登录，请重新启动 DSH 以启用新版路线。", "Restart DSH to load browser sign-in support.")}</span>` : ""}${loggedIn ? usageHtml(provider) : ""}</div></div><div class="actions">${provider.docs && safeAuthorizationUrl(provider.docs) ? `<a class="icon-btn" href="${escapeHtml(provider.docs)}" target="_blank" rel="noopener noreferrer" aria-label="${escapeHtml(tr(`打开 ${provider.name} 文档`, `Open ${provider.name} documentation`))}">↗</a>` : ""}${action}${provider.cliCatalog && apiMode === "live" ? `<button class="btn" type="button" data-pull="${id}">${tr("查看 AGY CLI 模型", "View AGY CLI models")}</button>` : ""}${!loggedIn && provider.sourceStatus && provider.credentialConfigured ? `<button class="btn" type="button" data-disconnect="${id}">${tr("断开连接", "Disconnect")}</button>` : ""}</div></div>`;
@@ -705,15 +711,15 @@ function renderPull(provider, models, error) {
     <p class="hint">${tr("模型能力按来源返回的信息显示。公共目录不代表当前套餐已包含，也不会发推理请求来验证。", "Capabilities are shown as reported by the source. A public catalog does not confirm plan entitlement; no inference is sent to test access.")}</p>
     ${media.length ? `<p class="hint">${tr("媒体模型将自动配置：", "Media models are configured automatically: ")}${media.map((model) => escapeHtml(model.name || model.id)).join(", ")}</p>${media.map((model) => `<p class="hint">${escapeHtml(model.name || model.id)} · ${escapeHtml(capabilitySummary(model))}</p>`).join("")}` : ""}
     ${error ? `<p class="err" role="alert">${escapeHtml(error)}</p>` : `<div class="select-tools"><span class="hint">${tr(`选择对话模型（${chat.length}）`, `Select chat models (${chat.length})`)}</span><button class="btn" type="button" id="toggle-models">${tr("全选 / 清空", "Select all / clear")}</button></div><div class="choices">${choices || `<p class="hint">${tr("此来源未返回对话模型。", "This source returned no chat models.")}</p>`}</div>`}
-    <label class="retention-option"><input type="radio" name="retention" value="permanent" id="pull-permanent" ${provider.pullExpiresAt && !provider.pullPermanent ? "" : "checked"} />${tr("持续启用（默认）", "Keep enabled (default)")}</label>
+    ${provider.custom ? `<p class="hint">${tr("只补全所选模型缺少的参数（上下文、输出上限、输入类型、思考档位）。已填写的字段保持不变；写入后由「设置 → 模型」继续管理。", "Only fills the parameters the selected models are missing (context, output cap, input types, thinking levels). Declared fields stay as they are; the Models page keeps managing them afterwards.")}</p>` : `<label class="retention-option"><input type="radio" name="retention" value="permanent" id="pull-permanent" ${provider.pullExpiresAt && !provider.pullPermanent ? "" : "checked"} />${tr("持续启用（默认）", "Keep enabled (default)")}</label>
     <label class="retention-option"><input type="radio" name="retention" value="until" id="pull-until" ${provider.pullExpiresAt && !provider.pullPermanent ? "checked" : ""} />${tr("保留至指定时间", "Keep until a selected date")}</label>
     <label class="expiry-label" for="pull-expiry">${tr("模型配置到期时间", "Model configuration expiry")}</label><input class="field" id="pull-expiry" type="datetime-local" />
     <p class="hint">${tr("持续启用只保留本机模型配置，不保证永久免登录。凭据由本机服务保存；授权撤销或失效时仍需重新连接。", "Keeping models enabled preserves local configuration. Credentials remain in the local service; revoked or expired authorization can still require reconnecting.")}</p>
-    <div class="chips"><button class="btn" type="button" data-hours="24">${tr("1 天", "1 day")}</button><button class="btn" type="button" data-hours="168">${tr("7 天", "7 days")}</button><button class="btn" type="button" data-hours="720">${tr("30 天", "30 days")}</button></div>
+    <div class="chips"><button class="btn" type="button" data-hours="24">${tr("1 天", "1 day")}</button><button class="btn" type="button" data-hours="168">${tr("7 天", "7 days")}</button><button class="btn" type="button" data-hours="720">${tr("30 天", "30 days")}</button></div>`}
     <p class="err form-error" id="pull-error" role="alert"></p><div class="row-actions"><button class="btn" type="button" id="cancel-pull">${tr("取消", "Cancel")}</button><button class="btn solid" type="button" id="confirm-pull" ${error || !chat.length || pullSaving ? "disabled" : ""}>${tr("写入所选模型", "Save selected models")}</button></div>
   </div></div>`;
   const field = document.querySelector("#pull-expiry");
-  field.value = localStamp(provider.pullExpiresAt ? new Date(provider.pullExpiresAt) : new Date(Date.now() + 24 * 60 * 60 * 1000));
+  if (field) field.value = localStamp(provider.pullExpiresAt ? new Date(provider.pullExpiresAt) : new Date(Date.now() + 24 * 60 * 60 * 1000));
   syncRetention(); focusDialog();
 }
 function syncRetention() {
@@ -742,7 +748,7 @@ async function confirmPull(id) {
   const serial = modalSerial;
   const provider = shownProviders().find((item) => item.id === id);
   const picked = [...document.querySelectorAll(".choice input:checked")].map((input) => input.value);
-  const permanent = document.querySelector("#pull-permanent")?.checked;
+  const permanent = document.querySelector("#pull-permanent")?.checked ?? true;
   const raw = document.querySelector("#pull-expiry")?.value;
   const expiresAt = permanent ? null : raw ? new Date(raw).getTime() : NaN;
   const errorNode = document.querySelector("#pull-error");

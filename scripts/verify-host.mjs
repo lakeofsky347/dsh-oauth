@@ -386,6 +386,52 @@ try {
     assert.equal((await request('/oauth/api/logout', { provider: providerId })).status, 200);
   }
 
+  // A hand-declared route: listed by the panel, its parameters pulled from the
+  // endpoint plus the public directory, written through the real adapter schema.
+  userSettings.providers['acme-gw'] = {
+    displayName: 'Acme Gateway', api: 'openai-completions',
+    baseURL: 'https://acme.example/v1', apiKeyEnv: 'ACME_GW_KEY',
+    models: [{ id: 'acme-large', name: 'Acme Large' }],
+  };
+  revision += 1;
+  references.set('ACME_GW_KEY', 'offline-acme-key');
+  globalThis.fetch = async (url, options) => {
+    const target = String(url);
+    if (target === 'https://models.dev/api.json') {
+      return Response.json({ acme: { id: 'acme', api: 'https://acme.example/v1', models: {
+        'acme-large': { limit: { context: 262144, output: 32768 }, modalities: { input: ['text', 'image'] },
+          reasoning_options: [{ type: 'effort', values: ['low', 'medium', 'high'] }] },
+      } } });
+    }
+    assert.equal(target, 'https://acme.example/v1/models');
+    assert.equal(new Headers(options.headers).get('authorization'), 'Bearer offline-acme-key');
+    return Response.json({ data: [{ id: 'acme-large', name: 'Acme Large', context_length: 262144, max_output_tokens: 32768 }] });
+  };
+  const customRow = JSON.parse((await request('/oauth/api/providers')).body).providers.find((row) => row.id === 'acme-gw');
+  assert.ok(customRow, 'a hand-declared route is listed beside the shipped providers');
+  assert.equal(customRow.custom, true);
+  assert.equal(customRow.flow, 'custom');
+  const customModels = await request('/oauth/api/models', { provider: 'acme-gw' });
+  assert.equal(customModels.status, 200, customModels.body);
+  assert.ok(JSON.parse(customModels.body).models.some((model) => model.id === 'acme-large'));
+  const planBefore = structuredClone(userSettings.providers['acme-gw'].models);
+  const planned = await request('/oauth/api/capabilities/plan', { provider: 'acme-gw' });
+  assert.equal(planned.status, 200, planned.body);
+  const planBody = JSON.parse(planned.body);
+  assert.ok(planBody.changes.some((change) => change.field === 'contextWindow' && change.source === 'endpoint'));
+  assert.ok(planBody.changes.some((change) => change.field === 'reasoningEfforts' && change.source === 'models.dev'));
+  const applied = await request('/oauth/api/capabilities/apply', { provider: 'acme-gw' });
+  assert.equal(applied.status, 200, applied.body);
+  const filled = userSettings.providers['acme-gw'].models[0];
+  assert.equal(filled.contextWindow, 262144);
+  assert.equal(filled.maxTokens, 32768);
+  assert.deepEqual(filled.input, ['text', 'image']);
+  assert.deepEqual(filled.reasoningEfforts, { low: 'low', medium: 'medium', high: 'high' });
+  assert.equal(JSON.stringify(userSettings).includes('offline-acme-key'), false, 'a capability pull never stores the key');
+  const rolled = await request('/oauth/api/capabilities/rollback', { provider: 'acme-gw' });
+  assert.equal(rolled.status, 200, rolled.body);
+  assert.deepEqual(userSettings.providers['acme-gw'].models, planBefore, 'rollback restores the pre-pull array');
+
   // Execute the published browser bundle's factory with its actual modules, then exercise its real SlotRegistry.
   const browserModules = new Map([
     ["@deepseek-ai/cordis", await load("@deepseek-ai/cordis")], ["@deepseek-ai/dsh-client-ui-slots", slotsModule],
@@ -400,7 +446,11 @@ try {
   }
   const renderer = await browserPlugin(requireRuntime.resolve("@deepseek-ai/dsh-client-ui-renderer/client"));
   await ctx.plugin(renderer.SlotRegistry);
-  ctx.slots.register({ name: "root", children: { "settings.section": { kind: "list", scope: "root" } } }, () => null);
+  ctx.slots.register({ name: "root", children: {
+    "settings.section": { kind: "list", scope: "root" },
+    "settings.models.provider-card": { kind: "keyed", scope: "root" },
+    "settings.models.footer": { kind: "list", scope: "root" },
+  } }, () => null);
   const client = await browserPlugin(join(pluginRoot, "client.js"));
   const clientFiber = ctx.plugin(client);
   await clientFiber;
@@ -409,8 +459,14 @@ try {
   const iframe = entry.component({});
   assert.equal(iframe.type, "iframe");
   assert.equal(iframe.props.src, "/oauth/");
+  const card = ctx.slots.entries("settings.models.provider-card").find((value) => value.options.key === "llm-pi-ai");
+  assert.ok(card, "the Models page provider-card seat is claimed for pi-ai routes");
+  const footer = ctx.slots.entries("settings.models.footer").find((value) => value.options.id === "dsh-oauth-capabilities");
+  assert.ok(footer, "the Models page footer seat is claimed");
   await clientFiber.dispose();
   assert.equal(ctx.slots.entries("settings.section").length, 0, "unloading removes the client slot");
+  assert.equal(ctx.slots.entries("settings.models.provider-card").length, 0, "unloading releases the model card seat");
+  assert.equal(ctx.slots.entries("settings.models.footer").length, 0, "unloading releases the models footer seat");
   await fiber.dispose();
   assert.equal(routes.length, 0, "unloading removes the web route");
   assert.equal(ctx.tools.schemas().length, 0, "unloading removes media tools");
@@ -422,7 +478,7 @@ try {
   const sourceSha256 = {};
   const sourceFiles = ["package.json", "client.js", ...(await readdir(join(pluginRoot, "src"), { recursive: true })).filter((file) => file.endsWith(".js") && !file.endsWith(".test.js")).sort().map((file) => `src/${file}`)];
   for (const file of sourceFiles) sourceSha256[file] = createHash("sha256").update(await readFile(join(pluginRoot, file))).digest("hex");
-  console.log(JSON.stringify({ ok: true, versions, sourceSha256, checks: ["host route", "provider listing", "DeepSeek callback metadata and attempt identity", "DeepSeek stale cancellation refusal", "DeepSeek commit before cancellation", "retired Qwen sign-in does not call upstream; existing grant can still pull and log out", "pull settings parsed by actual adapter schema", "pull persistence", "logout route restoration", "xAI defaults to loopback PKCE and preserves existing six scopes", "xAI production OIDC validation precedes the single canonical grant commit", "pending xAI login cannot silently switch methods", "explicit device fallback and cancellation preserve browser grant", "model catalog rejects future-valid token, refreshes once and retries with persisted grant", "permission denial preserves authorization without forced refresh", "public chat waterfalls persist a forced refresh before retrying", "second chat rejection in the same step does not refresh or retry again", "tool schemas", "settings slot", "unload", "subscription key and billing credential isolation", "account-filtered model capabilities and permanent settings", "quota cache without secrets", "account replacement clears old owned route and snapshot", "MiniMax/ZAI/Ali regional protocol profiles validated by real schema"], network: "mock xAI/provider fetch only, with actual loopback callback HTTP", persistentProfile: "temporary directory only" }, null, 2));
+  console.log(JSON.stringify({ ok: true, versions, sourceSha256, checks: ["host route", "provider listing", "DeepSeek callback metadata and attempt identity", "DeepSeek stale cancellation refusal", "DeepSeek commit before cancellation", "retired Qwen sign-in does not call upstream; existing grant can still pull and log out", "pull settings parsed by actual adapter schema", "pull persistence", "logout route restoration", "xAI defaults to loopback PKCE and preserves existing six scopes", "xAI production OIDC validation precedes the single canonical grant commit", "pending xAI login cannot silently switch methods", "explicit device fallback and cancellation preserve browser grant", "model catalog rejects future-valid token, refreshes once and retries with persisted grant", "permission denial preserves authorization without forced refresh", "public chat waterfalls persist a forced refresh before retrying", "second chat rejection in the same step does not refresh or retry again", "tool schemas", "settings slot", "Models card and footer seats claimed", "unload", "subscription key and billing credential isolation", "account-filtered model capabilities and permanent settings", "hand-declared route listed with planned, applied and rolled-back parameters", "quota cache without secrets", "account replacement clears old owned route and snapshot", "MiniMax/ZAI/Ali regional protocol profiles validated by real schema"], network: "mock xAI/provider fetch only, with actual loopback callback HTTP", persistentProfile: "temporary directory only" }, null, 2));
 } finally {
   globalThis.fetch = previousFetch;
   if (previousHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = previousHome;

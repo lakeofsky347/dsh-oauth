@@ -1,3 +1,67 @@
+# 3.0.0 桌面端 UI 实测（CUA）
+
+日期：2026-12-16。用一个隔离的临时 `DSH_HOME`（`/tmp/dsh-oauth-e2e`）另起 Web 实例（端口 3081），安装本仓库 3.0.0，再用 CUA 驱动 Chrome 走完真实界面。**不触碰用户正在使用的 desktop profile。**
+
+## 场景与结果
+
+| 步骤 | 结果 |
+| --- | --- |
+| 设置 → 模型：手写路由 Acme Relay / Acme Offline / Acme Fresh | 每张卡片都出现「模型参数」，含预览与补全按钮 |
+| 列表末尾 | 出现「统一补全所有已声明路由的模型参数」与「全部补全」 |
+| 预览 Acme Relay（OpenRouter 公共目录，2 个模型） | 8 项，全部标注「接口目录」；上下文本地 1,000,000 / 输出 64,000；**没有**给 `deepseek/deepseek-chat` 编造推理档位 |
+| 补全 | 写入 `cordis.patch.yml`，仅 `name/contextWindow/maxTokens/input`，无 schema 默认值噪声 |
+| 再次预览 | 「可补全 0 项」「当前配置已是最新」，补全按钮禁用 |
+| 预览 Acme Offline（端点不可达） | 4 项来自「公共目录」，并原样显示「无法访问 https://127.0.0.1:9/v1/models」 |
+| 全部补全 | 「已补全 4 项 / 2 个路由」，acme-offline 补齐 200,000 / 64,000 |
+| 添加模型提供商（草稿卡） | 不再出现「模型参数」；接口层也会拒绝为未保存的路由写入 |
+| OAuth 面板 | 两条自定义路由带「自定义路由」徽标、只保留「拉取模型参数」，无到期时间控件 |
+| 面板拉取 → 写入 | 对话框列出带能力的模型，写入幂等、无报错 |
+
+## 这一步发现并修掉的缺陷
+
+1. **假推理档位**：`deepseek/deepseek-chat` 被厂商推断加了 low/medium/high/max。修复：公共目录按 `vendor/model` 归一化查找，命中 `reasoning: false` 时抑制推断。
+2. **默认值污染**：写入把 schema 默认的 `compat: {chatTemplateKwargs: {}, chatTemplateArgs: {}}` 落成了显式配置。修复：当前模型数组以用户层为基准，而不是解析后的有效值。
+3. **空值显示**：差异里出现 `undefined → 1,000,000`。修复：显示为「—」。
+4. **草稿写入风险**：草稿卡上也能点补全，会把未保存的路由直接写进配置。修复：卡片仅在已配置行渲染，接口层拒绝 `hasProfile !== true` 的路由。
+
+## 复现方式
+
+```sh
+export HOME=/tmp/dsh-oauth-e2e/home DSH_HOME=/tmp/dsh-oauth-e2e/home/.dsh
+dsh plugin --profile web add /path/to/dsh-oauth
+dsh web --port 3081 --no-open
+```
+
+在 `profiles/web/cordis.patch.yml` 里声明一条 `llm-pi-ai.providers.acme-relay`（`baseURL: https://openrouter.ai/api/v1`）即可复现上面的界面路径。
+
+# 3.0.0 验证记录
+
+日期：2026-12-16。范围为「模型页参数补全」这一轮新增能力；此前的 1.0.x 记录保留在下方。
+
+## 通过的检查
+
+| 检查 | 结果 | 证明的范围 |
+| --- | --- | --- |
+| `npm test` | 360 / 360 | 新增 59 项：来源解析（OpenAI/Anthropic/Gemini/LiteLLM/enriched map）、分层合并、补空 diff、适配器规则校验、仅写所选、批量补全、回滚、未知字段保留 |
+| `scripts/verify-host.mjs` DSH 0.2.0-rc.2 | 通过 | 席位注册与释放、自定义路由列出、能力计划/写入/回滚，写入通过真实适配器 schema |
+| `scripts/verify-host.mjs` DSH 0.2.2-rc.3 | 通过 | 同上，新宿主 |
+| `scripts/verify-package.mjs` | 通过 | 打包内容、离线安装、真实宿主加载、持久化脚本 |
+| 0.3.0-rc.2 模型配置 schema 抽查 | 通过 | 用运行中的 0.3.0 适配器 `Config` 解析本插件写出的 profile（`contextWindow/maxTokens/input/reasoningEfforts/compat` 组合） |
+
+## 关键场景
+
+- 手写路由（`llm-pi-ai.providers.<id>`，无内置目录）出现在 OAuth 面板并标记为「自定义路由」。
+- 端点缺思考档位时，按 models.dev 的 `reasoning_options` 补齐；端点与目录都缺时，按厂商惯例给出「推测」档位，批量补全不含推测。
+- 已声明的 `reasoningEfforts` 不被覆盖（补空语义）。
+- 端点 500、公共目录不可用时返回带原因的提示，不写入任何值。
+- 写入失败（revision 冲突）自动重试一次；仍失败则原样返回宿主诊断。
+
+## 尚未证明
+
+- 未对真实中转站逐一实测；公共目录可能与具体中转站不一致。
+- 未在 0.3.0-rc.2 上跑完整的 `verify-host`（asar 内的包无法用普通 Node 解析）；仅做了 schema 抽查。
+- 模型页席位的真实浏览器渲染需在桌面端重启后人工确认。
+
 # 本轮验证记录
 
 日期：2026-11-16。本文件记录最初的离线验收；后续 `@lks347/dsh-oauth@1.0.1` 已增加 [Codex、OpenRouter、xAI 真实验收](LIVE-VALIDATION-1.0.1.md)。发布状态见 [发布说明](RELEASE-1.0.1.md)。原有工作区内容在实施前已备份。

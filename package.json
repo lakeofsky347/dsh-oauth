@@ -1,12 +1,12 @@
 {
   "name": "@lks347/dsh-oauth",
-  "version": "1.0.3",
+  "version": "3.0.0",
   "publishConfig": { "access": "public", "registry": "https://registry.npmjs.org/" },
   "repository": { "type": "git", "url": "git+https://github.com/lakeofsky347/dsh-oauth.git" },
   "description": "Subscription connections, model capabilities and provider-reported usage for DeepSeek Harness.",
   "type": "module",
   "scripts": {
-    "test": "node --test src/*.test.js src/usage/*.test.js",
+    "test": "node --test src/*.test.js src/usage/*.test.js src/capabilities/*.test.js",
     "link:peers": "node scripts/link-peers.js",
     "verify:host": "node scripts/verify-host.mjs",
     "verify:persistence": "node scripts/verify-persistence.mjs",
