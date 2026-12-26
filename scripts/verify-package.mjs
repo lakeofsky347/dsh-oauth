@@ -96,12 +96,12 @@ try {
   for (const path of required) assert.ok(filePaths.includes(path), `Missing required release file: ${path}`);
 
   // An isolated npm installation proves the scoped directory and exports are
-  // actually installed. --offline and --legacy-peer-deps prevent registry/peer
-  // downloads; --ignore-scripts prevents package lifecycle execution.
+  // actually installed. Keep standard peer resolution so accidental required
+  // peers fail the offline install. The DSH runtime supplies its own peers.
   await writeFile(join(temporary, 'package.json'), JSON.stringify({ name: 'dsh-oauth-package-check', version: '0.0.0', private: true, type: 'module' }));
   const userConfig = join(temporary, 'empty.npmrc');
   await writeFile(userConfig, '', { mode: 0o600 });
-  await execFile('npm', ['install', '--offline', '--ignore-scripts', '--legacy-peer-deps', '--no-audit', '--no-fund', '--package-lock=false', '--save=false', tarball], {
+  await execFile('npm', ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false', '--save=false', tarball], {
     ...runOptions, cwd: temporary,
     env: { ...process.env, npm_config_userconfig: userConfig, npm_config_cache: join(temporary, 'npm-cache'), npm_config_registry: 'https://registry.npmjs.org/' },
   });
@@ -113,6 +113,23 @@ try {
   assert.notEqual(installed.private, true, 'Release package is marked private');
   assert.equal(installed.publishConfig?.access, 'public');
   assert.match(installed.version, /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/);
+  assert.match(installed.engines?.dsh ?? '', /^>=\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/, 'Declare a single DSH minimum without an upper bound');
+  let bootPath;
+  try { bootPath = runtimeRequire.resolve('@deepseek-ai/dsh-app-boot'); }
+  catch (error) { if (error.code !== 'MODULE_NOT_FOUND') throw error; }
+  let compatibility;
+  if (bootPath) {
+    const { evaluatePluginCompatibility, getDshRuntimeVersion } = await import(pathToFileURL(bootPath).href);
+    if (typeof evaluatePluginCompatibility === 'function') {
+      const version = getDshRuntimeVersion();
+      assert.equal(evaluatePluginCompatibility(installed), undefined, `DSH ${version} rejects the release manifest`);
+      const nextMajor = `${Number(version.split('.')[0]) + 1}.0.0`;
+      for (const candidate of [nextMajor, `${nextMajor}-alpha.1`]) {
+        assert.equal(evaluatePluginCompatibility(installed, {}, candidate), undefined, 'A host version increase alone must not block installation');
+      }
+      compatibility = { runtimeVersion: version, futureVersions: [nextMajor, `${nextMajor}-alpha.1`] };
+    }
+  }
   const fileHashes = {};
   for (const path of filePaths) {
     const target = join(installedRoot, path);
@@ -155,7 +172,8 @@ try {
     checkedAt: new Date().toISOString(),
     package: `${installed.name}@${installed.version}`,
     tarball: { filename: basename(tarball), bytes: bytes.length, sha256: digest(bytes), integrity: `sha512-${digest(bytes, 'sha512', 'base64')}` },
-    installedWith: 'npm install --offline --ignore-scripts --legacy-peer-deps (isolated temporary root and cache)',
+    installedWith: 'npm install --offline --ignore-scripts (isolated temporary root and cache)',
+    compatibility: compatibility ?? { dshRange: installed.engines.dsh, hostGateAvailable: false },
     files: filePaths.length,
     checks: ['archive paths and types', 'no credential files or high-confidence literal secrets', 'scoped npm installation', 'package exports resolve inside extracted package', 'bundle patch resolves scoped server entry', 'client loader ID matches package name', 'declared client injections resolve', 'installed host smoke', 'installed persistence smoke', 'host-tested bytes match tarball'],
     host: { versions: host.versions, checks: host.checks },

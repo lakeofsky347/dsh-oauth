@@ -21,8 +21,8 @@ dsh plugin --profile desktop add @lks347/dsh-oauth
 离线安装：
 
 ```sh
-npm pack
-dsh plugin --profile desktop add /absolute/path/to/lks347-dsh-oauth-3.0.0.tgz --offline
+tarball=$(npm pack --quiet)
+dsh plugin --profile desktop add "$PWD/$tarball" --offline
 ```
 
 安装后重启 DSH 生效。
@@ -48,8 +48,9 @@ dsh plugin --profile desktop add /absolute/path/to/lks347-dsh-oauth-3.0.0.tgz --
 
 ## 兼容性
 
-- DSH `>=0.2.0-rc.2 <0.4.0-0`，桌面端 0.3.0-rc.2 已实测。
-- 宿主未声明模型页扩展席位时，插件自动只保留 OAuth 面板，不影响原有功能。
+- DSH 最低版本为 `0.2.0-rc.2`。版本声明无上限，依赖由当前 DSH 提供，兼容性随凭据、授权、模型目录等接口演进。
+- 模型页扩展使用宿主提供的席位。缺少席位时，仍可打开 `/oauth/` 使用 OAuth 面板。
+- [验证记录](docs/VALIDATION.md)列出已验证的发行版与离线测试范围。
 
 ## 文档
 

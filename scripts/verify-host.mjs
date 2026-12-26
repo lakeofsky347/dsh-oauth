@@ -112,13 +112,22 @@ try {
   await ctx.plugin(MemorySettings);
   await ctx.plugin(MemoryWebServer);
   await ctx.plugin(MemoryDeepSeekAccount);
-  await ctx.plugin(systemPromptModule.default);
+  const SystemPrompt = systemPromptModule.default;
+  if (SystemPrompt.inject?.includes("sessionProjections")) {
+    // This smoke assembles without a Session, so it only needs registration.
+    ctx.provide("sessionProjections", { async register() { return {}; } });
+  }
+  await ctx.plugin(SystemPrompt);
   await ctx.plugin(toolsModule.default);
+  if (typeof ctx.tools.setRoot === 'function') {
+    await ctx.plugin(await load('@deepseek-ai/dsh-tool-registry-native'));
+  }
   if (typeof ctx.tools.setExecutor === 'function') ctx.tools.setExecutor({
     sections: [],
     describe(definitions) { return { schemas: ctx.tools.schemas(), knownNames: definitions.map(tool => tool.name) }; },
     async execute() { throw new Error('Host smoke must not execute tools.'); },
   });
+  const toolEntries = () => typeof ctx.tools.schemas === 'function' ? ctx.tools.schemas() : ctx.tools.getAll();
   const host = await import(pathToFileURL(join(pluginRoot, "src/index.js")).href);
   const fiber = ctx.plugin(host);
   await fiber;
@@ -301,23 +310,34 @@ try {
     assert.equal(options.body.get("refresh_token"), "offline-chat-refresh");
     return new Response(JSON.stringify({ access_token: "offline-chat-new", refresh_token: "offline-chat-rotated", expires_in: 3600 }));
   };
-  const chatAgent = { session: { id: "offline-host-session" } };
+  const chatAgent = { id: "offline-host-session", session: { id: "offline-host-session" } };
   const chatSignal = new AbortController().signal;
-  const chatPosition = { agent: chatAgent, turn: 1, step: 1, signal: chatSignal };
+  const chatPosition = { turn: 1, step: 1, signal: chatSignal };
   const chatFailure = { code: "AUTH", message: "xai API error (401): unauthorized" };
   const chatOptions = { provider: "xai", model: "grok-offline", sessionId: chatAgent.session.id, signal: chatSignal, messages: [] };
-  const chatAttempt = async () => {
-    await ctx.waterfall("agent/request", chatPosition, async () => ({ provider: "xai", model: "grok-offline" }));
-    const stream = ctx.waterfall("llm/stream", chatOptions, async function* () { yield { type: "finish", reason: { kind: "error", failure: chatFailure } }; });
+  let agentModulePath;
+  try { agentModulePath = requireRuntime.resolve('@deepseek-ai/dsh-agent'); }
+  catch (error) { if (error.code !== 'MODULE_NOT_FOUND') throw error; }
+  const { agentEvents } = agentModulePath ? await import(pathToFileURL(agentModulePath).href) : {};
+  const dispatch = agentEvents?.(ctx, chatAgent);
+  const chatEvent = (name, payload, next) => dispatch ? dispatch.waterfall(name, payload, next) : ctx.waterfall(name, { ...payload, agent: chatAgent }, next);
+  const chatAttempt = async (event, reason = { kind: "error", failure: chatFailure }) => {
+    const config = { provider: "xai", model: "grok-offline" };
+    await chatEvent("agent/request", chatPosition, async () => config);
+    const stream = ctx.waterfall("llm/stream", chatOptions, async function* () { yield { type: "finish", reason }; });
     for await (const chunk of stream) assert.equal(chunk.type, "finish");
-    return ctx.waterfall("agent/request-error", { ...chatPosition, provider: "xai", failure: chatFailure }, async () => undefined);
+    const result = event === "agent/request-finish" ? { config, reason } : { provider: config.provider, failure: reason.failure };
+    return chatEvent(event, { ...chatPosition, ...result }, async () => undefined);
   };
-  assert.deepEqual(await chatAttempt(), { kind: "retry" });
-  assert.equal(chatRefreshRequests, 1);
+  assert.equal(await chatAttempt("agent/request-finish", { kind: "stop" }), undefined, "a successful request is never retried");
+  assert.deepEqual(await chatAttempt("agent/request-finish"), { kind: "retry" });
+  assert.equal(await chatAttempt("agent/request-error"), undefined, "both event contracts share one retry per step");
   assert.equal(records.get(xaiKey).payload.refresh, "offline-chat-rotated");
-  assert.equal(await chatAttempt(), undefined, "a second rejection in the same step stays terminal");
-  assert.equal(chatRefreshRequests, 1);
-  assert.deepEqual(ctx.tools.schemas().map((tool) => tool.name).sort(), ["generate_image", "generate_video"]);
+  chatPosition.step += 1;
+  records.set(xaiKey, { kind: "grant", payload: { type: "oauth", access: "offline-chat-old", refresh: "offline-chat-refresh", expires: Date.now() + 3600000 } });
+  assert.deepEqual(await chatAttempt("agent/request-error"), { kind: "retry" });
+  assert.equal(chatRefreshRequests, 2);
+  assert.deepEqual(toolEntries().map((tool) => tool.name).sort(), ["generate_image", "generate_video"]);
   const assembly = await ctx.systemPrompt.assemble();
   assert.ok(assembly.tools.some((tool) => tool.name === "generate_image"));
 
@@ -435,7 +455,7 @@ try {
   // Execute the published browser bundle's factory with its actual modules, then exercise its real SlotRegistry.
   const browserModules = new Map([
     ["@deepseek-ai/cordis", await load("@deepseek-ai/cordis")], ["@deepseek-ai/dsh-client-ui-slots", slotsModule],
-    ...await Promise.all(["react", "react-dom", "react-dom/client", "react/jsx-runtime"].map(async (name) => [name, requireRuntime(name)])),
+    ...["react", "react-dom", "react-dom/client", "react/jsx-runtime"].map((name) => [name, requireRuntime(name)]),
   ]);
   async function browserPlugin(path) {
     let descriptor;
@@ -443,6 +463,12 @@ try {
     assert.ok(descriptor?.factory);
     if (path === join(pluginRoot, 'client.js')) assert.equal(descriptor.id, JSON.parse(await readFile(join(pluginRoot, 'package.json'), 'utf8')).name, 'client module ID must match the published package');
     return descriptor.factory((name) => { assert.ok(browserModules.has(name), `missing browser module ${name}`); return browserModules.get(name); });
+  }
+  try {
+    const slotsClient = requireRuntime.resolve("@deepseek-ai/dsh-client-ui-slots/client");
+    browserModules.set("@deepseek-ai/dsh-client-ui-slots/client", await browserPlugin(slotsClient));
+  } catch (error) {
+    if (error.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error;
   }
   const renderer = await browserPlugin(requireRuntime.resolve("@deepseek-ai/dsh-client-ui-renderer/client"));
   await ctx.plugin(renderer.SlotRegistry);
@@ -469,7 +495,7 @@ try {
   assert.equal(ctx.slots.entries("settings.models.footer").length, 0, "unloading releases the models footer seat");
   await fiber.dispose();
   assert.equal(routes.length, 0, "unloading removes the web route");
-  assert.equal(ctx.tools.schemas().length, 0, "unloading removes media tools");
+  assert.equal(toolEntries().length, 0, "unloading removes media tools");
   assert.equal(ctx.authorization?.describe(key), undefined, "unloading removes the Qwen authorization flow");
   const versions = {};
   for (const name of ["@deepseek-ai/cordis", "@deepseek-ai/dsh-authorization", "@deepseek-ai/dsh-credentials", "@deepseek-ai/dsh-settings", "@deepseek-ai/dsh-tools", "@deepseek-ai/dsh-system-prompt", "@deepseek-ai/dsh-client-ui-slots", "@deepseek-ai/dsh-client-ui-renderer", "@deepseek-ai/dsh-llm-pi-ai", "@earendil-works/pi-ai"]) {

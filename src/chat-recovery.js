@@ -32,8 +32,9 @@ export function registerChatRecovery(ctx, resolveGrant) {
       return route !== null && typeof route === "object" && route.apiKeyEnv === undefined;
     } catch { return false; }
   };
+  const sessionId = (agent) => agent?.session?.id ?? agent?.id;
   const clearAgent = (agent) => {
-    const id = agent?.session?.id;
+    const id = sessionId(agent);
     if (active.get(id)?.agent === agent) active.delete(id);
     if (agent && typeof agent === "object") steps.delete(agent);
   };
@@ -41,7 +42,7 @@ export function registerChatRecovery(ctx, resolveGrant) {
   removers.push(ctx.on("agent/request", async (payload, next) => {
     const config = await next();
     const { agent, turn, step, signal } = payload;
-    const id = agent?.session?.id;
+    const id = sessionId(agent);
     if (disposed || !agent || typeof agent !== "object" || typeof id !== "string" || !signal || signal.aborted ||
       config?.provider !== "xai" || !oauthRoute()) {
       if (active.get(id)?.agent === agent) active.delete(id);
@@ -76,10 +77,9 @@ export function registerChatRecovery(ctx, resolveGrant) {
     })();
   }));
 
-  removers.push(ctx.on("agent/request-error", async (payload, next) => {
+  const recover = async ({ agent, turn, step, provider, signal, failure }, next) => {
     if (disposed) return;
-    const { agent, turn, step, provider, signal, failure } = payload;
-    const entry = active.get(agent?.session?.id);
+    const entry = active.get(sessionId(agent));
     if (provider !== "xai" || !entry || entry.agent !== agent || entry.state.turn !== turn || entry.state.step !== step ||
       entry.state.signal !== signal || !usableGrant(entry.observed) || !oauthRoute() || !authenticationRejected(failure) || entry.state.recovered) return next();
     if (signal.aborted) return;
@@ -95,6 +95,12 @@ export function registerChatRecovery(ctx, resolveGrant) {
     }
     if (disposed || signal.aborted) return;
     return { kind: "retry" };
+  };
+  // Each host dispatches the event it supports. Both listeners share the same retry guard.
+  removers.push(ctx.on("agent/request-error", recover));
+  removers.push(ctx.on("agent/request-finish", ({ agent, turn, step, config, signal, reason }, next) => {
+    if (reason?.kind !== "error") return next();
+    return recover({ agent, turn, step, provider: config?.provider, signal, failure: reason.failure }, next);
   }));
 
   removers.push(ctx.on("agent/status", ({ agent, status }) => { if (status === "idle") clearAgent(agent); }));

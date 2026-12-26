@@ -53,7 +53,9 @@ try {
 }
 
 async function orchestrate() {
-  const runtime = resolve(argument('--runtime') ?? join(root, 'node_modules/.dsh-peers-0.2.2-rc.3'));
+  const runtimeArg = argument('--runtime');
+  if (!runtimeArg || runtimeArg.startsWith('--')) throw fail('runtime-directory-required');
+  const runtime = resolve(runtimeArg);
   const modules = runtime.endsWith('node_modules') ? runtime : join(runtime, 'node_modules');
   const selfTest = process.argv.includes('--self-test');
   let plan;

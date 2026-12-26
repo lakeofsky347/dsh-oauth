@@ -1,6 +1,6 @@
 {
   "name": "@lks347/dsh-oauth",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "publishConfig": { "access": "public", "registry": "https://registry.npmjs.org/" },
   "repository": { "type": "git", "url": "git+https://github.com/lakeofsky347/dsh-oauth.git" },
   "description": "Subscription connections, model capabilities and provider-reported usage for DeepSeek Harness.",
@@ -52,14 +52,19 @@
     }
   },
   "peerDependencies": {
-    "@earendil-works/pi-ai": ">=0.87.1 <2.0.0",
-    "@deepseek-ai/dsh": ">=0.2.0-rc.2 <0.4.0-0",
-    "@deepseek-ai/dsh-authorization": ">=0.2.0-rc.2 <0.4.0-0",
-    "@deepseek-ai/dsh-credentials": ">=0.2.0-rc.2 <0.4.0-0",
-    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2 <0.4.0-0"
+    "@earendil-works/pi-ai": "*",
+    "@deepseek-ai/dsh-authorization": "*",
+    "@deepseek-ai/dsh-credentials": "*",
+    "@deepseek-ai/dsh-tools": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": { "optional": true },
+    "@deepseek-ai/dsh-authorization": { "optional": true },
+    "@deepseek-ai/dsh-credentials": { "optional": true },
+    "@deepseek-ai/dsh-tools": { "optional": true }
   },
   "engines": {
-    "dsh": ">=0.2.0-rc.2 <0.4.0-0",
+    "dsh": ">=0.2.0-rc.2",
     "node": "^22.19.0 || >=24.0.0"
   },
   "license": "MIT"

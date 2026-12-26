@@ -1,5 +1,5 @@
 /** Link development peers from an explicit DSH installation. */
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync } from "node:fs";
 import { createRequire, findPackageJSON } from "node:module";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -7,32 +7,34 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const fromFlag = process.argv.indexOf("--from");
+if (fromFlag >= 0 && (!process.argv[fromFlag + 1] || process.argv[fromFlag + 1].startsWith("--"))) {
+  throw new Error("--from 需要 DSH 安装目录");
+}
 const source = resolve(fromFlag >= 0 ? process.argv[fromFlag + 1] : join(process.env.DSH_HOME || join(homedir(), ".dsh"), "profiles"));
 const req = createRequire(join(source, "package.json"));
 const names = ["@deepseek-ai/dsh-authorization", "@deepseek-ai/dsh-credentials", "@deepseek-ai/dsh-tools"];
-const targets = names.map((name) => {
-  const path = dirname(req.resolve(`${name}/package.json`));
-  const version = JSON.parse(readFileSync(join(path, "package.json"), "utf8")).version;
-  if (/^0\.1\./.test(version)) throw new Error(`${name}@${version} 太旧；请 --from 指向 DSH >=0.2.0-rc.2 的安装目录`);
-  return { name, path, version };
-});
-let piManifest;
+let piAnchor = join(source, "package.json");
 try {
-  piManifest = findPackageJSON("@earendil-works/pi-ai", pathToFileURL(join(source, "package.json")));
+  piAnchor = req.resolve("@deepseek-ai/dsh-llm-pi-ai");
 } catch (error) {
-  if (!["MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND"].includes(error.code)) throw error;
-  piManifest = findPackageJSON("@earendil-works/pi-ai", pathToFileURL(req.resolve("@deepseek-ai/dsh-llm-pi-ai")));
+  if (error.code !== "MODULE_NOT_FOUND") throw error;
 }
-const piRoot = dirname(piManifest);
-targets.push({ name: "@earendil-works/pi-ai", path: piRoot, version: JSON.parse(readFileSync(join(piRoot, "package.json"), "utf8")).version });
-for (const { name } of targets) {
+const piName = "@earendil-works/pi-ai";
+const piManifest = findPackageJSON(piName, pathToFileURL(piAnchor));
+if (!piManifest) throw new Error(`DSH 安装目录缺少 ${piName}`);
+const manifests = names.map((name) => [name, req.resolve(`${name}/package.json`)]);
+manifests.push([piName, piManifest]);
+const targets = manifests.map(([name, manifest]) => {
+  const path = realpathSync(dirname(manifest));
+  const { version } = JSON.parse(readFileSync(manifest, "utf8"));
   const destination = join(root, "node_modules", name);
-  if (existsSync(destination) && !lstatSync(destination).isSymbolicLink()) throw new Error(`保留现有安装：${destination}`);
-}
-for (const { name, path, version } of targets) {
-  const destination = join(root, "node_modules", name);
+  const existing = lstatSync(destination, { throwIfNoEntry: false });
+  if (existing && !existing.isSymbolicLink()) throw new Error(`保留现有安装：${destination}`);
+  return { name, path, version, destination, existing };
+});
+for (const { name, path, version, destination, existing } of targets) {
   mkdirSync(dirname(destination), { recursive: true });
-  rmSync(destination, { force: true });
-  symlinkSync(realpathSync(path), destination, process.platform === "win32" ? "junction" : "dir");
+  if (existing) unlinkSync(destination);
+  symlinkSync(path, destination, process.platform === "win32" ? "junction" : "dir");
   console.log(`${name}@${version} <- ${path}`);
 }

@@ -88,6 +88,26 @@ test("non-target streams and errors delegate without resolving credentials", asy
   }
 });
 
+test("request-finish uses the configured provider and only retries an auth failure", async () => {
+  const observed = grant();
+  const retries = [];
+  const host = harness(async (_id, options) => { if (options) retries.push(options); return observed; });
+  const agent = { id: "offline-session" };
+  const { provider, ...position } = (await host.prepare()).payload;
+  position.agent = agent;
+  const config = { provider, model: "offline-chat" };
+  await host.waterfall("agent/request", position, async () => config);
+  await collect(host.stream({ ...config, sessionId: agent.id, signal: position.signal, messages: [] }));
+  const failure = { code: "AUTH", status: 401 };
+  const finish = (reason, route = config) => host.waterfall("agent/request-finish", { ...position, config: route, reason }, async () => "delegated");
+  assert.equal(await finish({ kind: "stop" }), "delegated");
+  assert.equal(await finish({ kind: "aborted", failure }), "delegated");
+  assert.equal(await finish({ kind: "error", failure }, { ...config, provider: "another" }), "delegated");
+  assert.deepEqual(await finish({ kind: "error", failure }), { kind: "retry" });
+  assert.equal(await finish({ kind: "error", failure }), "delegated");
+  assert.deepEqual(retries, [{ rejectedGrant: observed }]);
+});
+
 test("only merged settings with no apiKeyEnv and a usable stored OAuth grant participate", async () => {
   for (const apiKeyEnv of ["XAI_API_KEY", ""]) {
     let resolutions = 0;

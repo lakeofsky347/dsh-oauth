@@ -21,8 +21,8 @@ dsh plugin --profile desktop add @lks347/dsh-oauth
 Offline:
 
 ```sh
-npm pack
-dsh plugin --profile desktop add /absolute/path/to/lks347-dsh-oauth-3.0.0.tgz --offline
+tarball=$(npm pack --quiet)
+dsh plugin --profile desktop add "$PWD/$tarball" --offline
 ```
 
 Restart DSH after installing.
@@ -48,8 +48,9 @@ The **OAuth** section (or `/oauth/`) signs in subscriptions, connects plan keys,
 
 ## Compatibility
 
-- DSH `>=0.2.0-rc.2 <0.4.0-0`; verified on desktop 0.3.0-rc.2.
-- When the host declares no Models-page seats, the plugin keeps only the OAuth panel and changes nothing else.
+- The minimum DSH version is `0.2.0-rc.2`. The manifest has no upper bound. Compatibility depends on the credential, authorization and model catalog APIs provided by the running DSH.
+- Models page extensions use the slots provided by the host. If those slots are absent, the OAuth panel remains available at `/oauth/`.
+- [Validation records](docs/VALIDATION.md) list the releases and offline scenarios tested.
 
 ## Docs
 
